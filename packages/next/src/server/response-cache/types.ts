@@ -260,11 +260,23 @@ export interface SetIncrementalFetchCacheContext {
   fetchIdx?: number
   tags?: string[]
   isImplicitBuildTimeCache?: boolean
+  /**
+   * Monotonic timestamp (`performance.timeOrigin + performance.now()`) captured
+   * when the computation/fetch started, so invalidations occurring while the
+   * read is in flight still expire or invalidate this entry.
+   */
+  startedAt?: number
 }
 
 export interface SetIncrementalResponseCacheHandlerContext {
   fetchCache?: false
   cacheControl?: CacheControl
+  /**
+   * Monotonic timestamp (`performance.timeOrigin + performance.now()`) captured
+   * when the render that produced this entry started, so invalidations
+   * occurring while the render is in flight still expire this entry.
+   */
+  startedAt?: number
 
   /**
    * True if the route is enabled for PPR.

@@ -33,6 +33,34 @@ import { getMemoryCache } from './memory-cache.external'
  */
 type StoredFetchValue = CachedFetchValue & { lastModified?: number }
 
+function getEntryTags(
+  data: IncrementalCacheValue | null,
+  ctx?:
+    | SetIncrementalFetchCacheContext
+    | SetIncrementalResponseCacheHandlerContext
+): string[] {
+  if (ctx?.fetchCache) {
+    return ctx.tags ?? []
+  }
+
+  if (
+    data &&
+    (data.kind === CachedRouteKind.APP_PAGE ||
+      data.kind === CachedRouteKind.APP_ROUTE ||
+      data.kind === CachedRouteKind.PAGES)
+  ) {
+    const tagsHeader = data.headers?.[NEXT_CACHE_TAGS_HEADER]
+    if (typeof tagsHeader === 'string') {
+      return tagsHeader.split(',')
+    }
+    if (Array.isArray(tagsHeader)) {
+      return tagsHeader
+    }
+  }
+
+  return []
+}
+
 type FileSystemCacheContext = Omit<
   CacheHandlerContext,
   'fs' | 'serverDistDir'
@@ -115,7 +143,10 @@ export default class FileSystemCache implements CacheHandler {
       return
     }
 
-    const now = Math.floor(performance.timeOrigin + performance.now())
+    // Keep sub-millisecond precision on the monotonic clock so invalidations
+    // that happen in the same millisecond as a computation start still compare
+    // strictly newer (`expiredAt > timestamp`).
+    const now = performance.timeOrigin + performance.now()
 
     for (const tag of tags) {
       const existingEntry = tagsManifest.get(tag) || {}
@@ -280,6 +311,8 @@ export default class FileSystemCache implements CacheHandler {
                   tags,
                   fetchIdx,
                   fetchUrl,
+                  // Preserve the existing entry's timestamp when only merging newly seen tags.
+                  startedAt: data.lastModified,
                 })
               }
             }
@@ -403,21 +436,17 @@ export default class FileSystemCache implements CacheHandler {
     }
 
     if (
-      data?.value?.kind === CachedRouteKind.APP_PAGE ||
-      data?.value?.kind === CachedRouteKind.APP_ROUTE ||
-      data?.value?.kind === CachedRouteKind.PAGES
+      data?.value &&
+      (data.value.kind === CachedRouteKind.APP_PAGE ||
+        data.value.kind === CachedRouteKind.APP_ROUTE ||
+        data.value.kind === CachedRouteKind.PAGES)
     ) {
-      const tagsHeader = data.value.headers?.[NEXT_CACHE_TAGS_HEADER]
-      if (typeof tagsHeader === 'string') {
-        const cacheTags = tagsHeader.split(',')
-
+      const cacheTags = getEntryTags(data.value)
+      if (cacheTags.length > 0) {
         // we trigger a blocking validation if an ISR page
         // had a tag revalidated, if we want to be a background
         // revalidation instead we return data.lastModified = -1
-        if (
-          cacheTags.length > 0 &&
-          areTagsExpired(cacheTags, data.lastModified)
-        ) {
+        if (areTagsExpired(cacheTags, data.lastModified)) {
           if (FileSystemCache.debug) {
             console.log('FileSystemCache: expired tags', cacheTags)
           }
@@ -621,13 +650,37 @@ export default class FileSystemCache implements CacheHandler {
       | SetIncrementalResponseCacheHandlerContext
   ) {
     const cacheControl = ctx.fetchCache ? undefined : ctx.cacheControl
-    const seedState = this.getSeedReadState(key)
-    if (seedState) seedState.version++
 
     // areTagsExpired compares with the monotonic clock, so the entry is stamped
-    // with it in memory and on disk. Without a stored stamp, a read from disk
-    // would fall back to the file's mtime, which is wall-clock time.
-    const lastModified = Math.floor(performance.timeOrigin + performance.now())
+    // with it in memory and on disk (without a stored stamp, a read from disk
+    // would fall back to the file's wall-clock mtime). Date from `startedAt`
+    // when supplied so in-flight reads don't outlive earlier invalidations.
+    const lastModified =
+      ctx.startedAt ?? performance.timeOrigin + performance.now()
+
+    const existing = FileSystemCache.memoryCache?.get(key)
+    if (existing && existing.lastModified > lastModified) {
+      if (FileSystemCache.debug) {
+        console.log('FileSystemCache: skipping stale set', key)
+      }
+      return
+    }
+
+    const entryTags = getEntryTags(data, ctx)
+
+    if (entryTags.length > 0 && areTagsExpired(entryTags, lastModified)) {
+      if (FileSystemCache.debug) {
+        console.log(
+          'FileSystemCache: skipping set for expired tags',
+          key,
+          entryTags
+        )
+      }
+      return
+    }
+
+    const seedState = this.getSeedReadState(key)
+    if (seedState) seedState.version++
 
     FileSystemCache.memoryCache?.set(key, {
       value: data,

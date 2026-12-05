@@ -923,6 +923,7 @@ export function createPatchedFetcher(
           isStale?: boolean,
           cacheReasonOverride?: string
         ) => {
+          const startedAt = performance.timeOrigin + performance.now()
           const requestInputFields = [
             'cache',
             'credentials',
@@ -1009,6 +1010,7 @@ export function createPatchedFetcher(
                       fetchIdx,
                       tags,
                       isImplicitBuildTimeCache,
+                      startedAt,
                     }
                   : undefined
 

@@ -112,6 +112,7 @@ describe('createPatchedFetcher', () => {
           fetchUrl: 'https://example.com/',
           tags: [],
           isImplicitBuildTimeCache: false,
+          startedAt: expect.any(Number),
         }
       )
     })
